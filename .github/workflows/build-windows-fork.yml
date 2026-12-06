@@ -1,0 +1,244 @@
+name: Build Windows Desktop (Fork)
+
+# Manual Windows desktop build for forks using GitHub-hosted runners.
+# Reads the public production T3 Connect / Relay identifiers from .env.example
+# so Connect and mobile Push notifications work out of the box, while skipping
+# upstream-only signing secrets and OTLP telemetry config.
+#
+# Usage:
+#   gh workflow run build-windows-fork.yml --ref main
+#   gh workflow run build-windows-fork.yml --ref main -f arch=arm64 -f verify=true
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Windows target architecture"
+        required: false
+        default: x64
+        type: choice
+        options:
+          - x64
+          - arm64
+          - both
+      verify:
+        description: "Run native Windows verification on a Windows runner"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  # Windows builds read this run's artifact list to wait for the Linux CLI archive.
+  actions: read
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare build metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      ref: ${{ steps.meta.outputs.ref }}
+      version: ${{ steps.meta.outputs.version }}
+      clerk_publishable_key: ${{ steps.public_config.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ steps.public_config.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ steps.public_config.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ steps.public_config.outputs.relay_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            .env.example
+            apps/desktop/package.json
+
+      - id: meta
+        name: Resolve preview version
+        shell: bash
+        env:
+          BUILD_DATE: ${{ github.run_started_at }}
+          BUILD_SHA: ${{ github.sha }}
+          BUILD_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          nightly_date="$(date -u -d "$BUILD_DATE" +%Y%m%d)"
+          version="$(node -e '
+            const fs = require("node:fs");
+            const raw = JSON.parse(fs.readFileSync("apps/desktop/package.json", "utf8")).version;
+            const match = /^(\d+)\.(\d+)\.(\d+)/.exec(raw);
+            if (!match) throw new Error(`Invalid desktop version: ${raw}`);
+            const nextPatch = `${match[1]}.${match[2]}.${Number(match[3]) + 1}`;
+            console.log(`${nextPatch}-preview.${process.argv[1]}.${process.argv[2]}`);
+          ' "$nightly_date" "$BUILD_RUN_NUMBER")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=$BUILD_SHA" >> "$GITHUB_OUTPUT"
+
+      - id: public_config
+        name: Read public T3 Connect config from .env.example
+        shell: bash
+        run: |
+          set -euo pipefail
+          env_example() { sed -n "s|^T3CODE_$1=||p" .env.example; }
+          clerk_publishable_key="$(env_example CLERK_PUBLISHABLE_KEY)"
+          clerk_jwt_template="$(env_example CLERK_JWT_TEMPLATE)"
+          clerk_cli_oauth_client_id="$(env_example CLERK_CLI_OAUTH_CLIENT_ID)"
+          relay_url="$(env_example RELAY_URL)"
+
+          for name in clerk_publishable_key clerk_jwt_template clerk_cli_oauth_client_id relay_url; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing $name in .env.example"
+              exit 1
+            fi
+            echo "$name=${!name}" >> "$GITHUB_OUTPUT"
+          done
+
+  build_bundle:
+    name: Build JS bundle
+    needs: [prepare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      T3CODE_CLERK_PUBLISHABLE_KEY: ${{ needs.prepare.outputs.clerk_publishable_key }}
+      T3CODE_CLERK_JWT_TEMPLATE: ${{ needs.prepare.outputs.clerk_jwt_template }}
+      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ needs.prepare.outputs.clerk_cli_oauth_client_id }}
+      T3CODE_RELAY_URL: ${{ needs.prepare.outputs.relay_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+
+      - name: Align package versions to build version
+        run: node scripts/update-release-package-versions.ts "${{ needs.prepare.outputs.version }}"
+
+      - name: Build JS bundle
+        env:
+          T3CODE_TELEMETRY_CHANNEL: dev
+        run: vp run build:desktop:bundle
+
+      - name: Stage web asset manifest
+        shell: bash
+        run: |
+          manifest=apps/server/dist/client/.vite/manifest.json
+          if [[ -f "$manifest" ]]; then
+            cp "$manifest" apps/server/dist/client/vite-manifest.release.json
+          fi
+
+      - name: Upload JS bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: js-bundle
+          path: |
+            apps/server/dist
+            apps/desktop/dist-electron
+          if-no-files-found: error
+          retention-days: 1
+
+  # Windows desktop embeds the same-arch Linux CLI archive as its WSL runtime,
+  # so build Linux x64 alongside Windows x64.
+  desktop_linux_x64:
+    name: Desktop Linux x64 (WSL runtime)
+    needs: [prepare, build_bundle]
+    if: ${{ !cancelled() && (inputs.arch == 'x64' || inputs.arch == 'both') }}
+    uses: ./.github/workflows/release-desktop.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.ref }}
+      release_channel: preview
+      relay_client_tracing: false
+      clerk_publishable_key: ${{ needs.prepare.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.prepare.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.prepare.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.prepare.outputs.relay_url }}
+      label: Linux x64
+      runner: ubuntu-24.04
+      platform: linux
+      target: AppImage
+      arch: x64
+      rust_target: x86_64-unknown-linux-gnu
+      resource_key: linux-x64
+      cli_archive: true
+      launch_check: false
+
+  desktop_win_x64:
+    name: Desktop Windows x64
+    needs: [prepare, build_bundle]
+    if: ${{ !cancelled() && (inputs.arch == 'x64' || inputs.arch == 'both') }}
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.ref }}
+      release_channel: preview
+      relay_client_tracing: false
+      clerk_publishable_key: ${{ needs.prepare.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.prepare.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.prepare.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.prepare.outputs.relay_url }}
+      label: Windows x64
+      runner: ubuntu-24.04
+      verify_runner: ${{ inputs.verify && 'windows-2025' || '' }}
+      platform: win
+      target: nsis
+      arch: x64
+      rust_target: x86_64-pc-windows-msvc
+      resource_key: win32-x64
+      cli_archive: ${{ inputs.verify }}
+
+  desktop_linux_arm64:
+    name: Desktop Linux arm64 (WSL runtime)
+    needs: [prepare, build_bundle]
+    if: ${{ !cancelled() && (inputs.arch == 'arm64' || inputs.arch == 'both') }}
+    uses: ./.github/workflows/release-desktop.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.ref }}
+      release_channel: preview
+      relay_client_tracing: false
+      clerk_publishable_key: ${{ needs.prepare.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.prepare.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.prepare.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.prepare.outputs.relay_url }}
+      label: Linux arm64
+      runner: ubuntu-24.04-arm
+      platform: linux
+      target: AppImage
+      arch: arm64
+      rust_target: aarch64-unknown-linux-gnu
+      resource_key: linux-arm64
+      cli_archive: true
+      launch_check: false
+
+  desktop_win_arm64:
+    name: Desktop Windows arm64
+    needs: [prepare, build_bundle]
+    if: ${{ !cancelled() && (inputs.arch == 'arm64' || inputs.arch == 'both') }}
+    uses: ./.github/workflows/release-desktop.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ needs.prepare.outputs.ref }}
+      release_channel: preview
+      relay_client_tracing: false
+      clerk_publishable_key: ${{ needs.prepare.outputs.clerk_publishable_key }}
+      clerk_jwt_template: ${{ needs.prepare.outputs.clerk_jwt_template }}
+      clerk_cli_oauth_client_id: ${{ needs.prepare.outputs.clerk_cli_oauth_client_id }}
+      relay_url: ${{ needs.prepare.outputs.relay_url }}
+      label: Windows arm64
+      runner: ubuntu-24.04
+      verify_runner: ${{ inputs.verify && 'windows-11-arm' || '' }}
+      platform: win
+      target: nsis
+      arch: arm64
+      rust_target: aarch64-pc-windows-msvc
+      resource_key: win32-arm64
+      cli_archive: ${{ inputs.verify }}

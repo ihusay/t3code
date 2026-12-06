@@ -1131,38 +1131,167 @@ describe("Working section beta", () => {
       environmentId: EnvironmentId.make("remote"),
     });
     const other = makeThread({ id: ThreadId.make("other"), title: "Unrelated", runtime: running });
-    const hidden = build({ threads: [local, other, remote] });
-    expect(hidden.workingCount).toBe(3);
-    expect(hidden.items).toHaveLength(0);
+    const working = build({ threads: [local, other, remote] });
+    expect(working.workingCount).toBe(3);
+    expect(working.workingShelfHeaderIndex).toBe(0);
+    expect(working.activeCount).toBe(0);
+    expect(working.items).toHaveLength(3);
     // A pin keeps the whole group in view while a member works.
     const pinned = build({ threads: [{ ...local, pinnedAt: NOW }, remote] });
     expect(pinned.workingCount).toBe(0);
     expect(pinned.items.map((item) => item.pinned)).toEqual([true, false]);
     const visible = build({ threads: [local, other, { ...remote, hasPendingApprovals: true }] });
     expect(visible.workingCount).toBe(1);
-    expect(visible.items[0]?.outline?.differences).toMatchObject({
+    expect(visible.activeCount).toBe(2);
+    expect(visible.activeShelfHeaderIndex).toBe(1);
+    const activeItems = visible.items.slice(visible.activeShelfHeaderIndex!);
+    expect(activeItems[0]?.outline?.differences).toMatchObject({
       environment: true,
       model: false,
       pullRequest: false,
       multiline: false,
     });
-    expect(visible.items.map((item) => item.thread.title).sort()).toEqual(["Handoff", "Pairing"]);
+    expect(activeItems.map((item) => item.thread.title).sort()).toEqual(["Handoff", "Pairing"]);
   });
 
-  it("folds unpinned working threads into a collapsed shelf", () => {
+  it("places unpinned working threads in a non-collapsible shelf below pinned and above active", () => {
     const layout = build();
     expect(ids(layout)).toEqual([
       "pinned-working",
-      "finished-late",
       "asks-approval",
+      "working",
+      "finished-late",
       "finished-early",
     ]);
-    expect(layout.workingCount).toBe(1);
-    expect(layout.workingShelfHeaderIndex).toBe(4);
+    // A thread waiting on the user sits in Working with the running one.
+    expect(layout.workingCount).toBe(2);
+    expect(layout.workingShelfHeaderIndex).toBe(1);
+
+    // Working stays expanded even if an older preference stored false.
+    const stillExpanded = build({ workingShelfExpanded: false });
+    expect(ids(stillExpanded)).toEqual([
+      "pinned-working",
+      "asks-approval",
+      "working",
+      "finished-late",
+      "finished-early",
+    ]);
+    expect(stillExpanded.workingCount).toBe(2);
+    expect(stillExpanded.workingShelfHeaderIndex).toBe(1);
 
     const off = build({ workingShelfEnabled: false });
     expect(ids(off)).toContain("working");
     expect(off.workingCount).toBe(0);
+  });
+
+  it("hides active rows when the Active shelf is collapsed", () => {
+    const collapsedActive = buildThreadListV2Items({
+      threads: [
+        makeThread({ id: ThreadId.make("active"), title: "active" }),
+        makeThread({ id: ThreadId.make("working"), title: "working", runtime: running }),
+      ],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      workingShelfExpanded: true,
+      activeShelfExpanded: false,
+    });
+    expect(collapsedActive.activeCount).toBe(1);
+    expect(collapsedActive.activeShelfHeaderIndex).toBe(1);
+    expect(ids(collapsedActive)).toEqual(["working"]);
+  });
+
+  it("keeps an unseen completed thread in Working until the user visits it", () => {
+    const done = {
+      ...finishedAt("done-unseen", "2026-06-01T03:00:00.000Z"),
+      lastVisitedAt: "2026-06-01T01:00:00.000Z",
+    };
+    const active = makeThread({ id: ThreadId.make("active"), title: "active" });
+
+    const beforeVisit = build({ threads: [active, done] });
+    expect(beforeVisit.workingCount).toBe(1);
+    expect(beforeVisit.workingShelfHeaderIndex).toBe(0);
+    expect(ids(beforeVisit)).toEqual(["done-unseen", "active"]);
+
+    const afterVisit = build({
+      threads: [active, { ...done, lastVisitedAt: "2026-06-01T03:00:00.000Z" }],
+    });
+    expect(afterVisit.workingCount).toBe(0);
+    expect(afterVisit.workingShelfHeaderIndex).toBeNull();
+    expect(ids(afterVisit)).toEqual(["done-unseen", "active"]);
+  });
+
+  it("lifts working threads above project folders when Boring Sidebar is enabled", () => {
+    const pinned = makeThread({
+      id: ThreadId.make("pinned"),
+      title: "pinned",
+      pinnedAt: "2026-06-01T00:00:00.000Z",
+    });
+    const working = makeThread({
+      id: ThreadId.make("working"),
+      title: "working",
+      runtime: running,
+    });
+    const active = makeThread({
+      id: ThreadId.make("active"),
+      title: "active",
+    });
+    const layout = build({
+      threads: [pinned, working, active],
+      projectFolders: {
+        groups: [
+          {
+            key: "proj-a",
+            memberProjectRefs: [
+              { environmentId: active.environmentId, projectId: active.projectId },
+            ],
+            keepEmpty: true,
+          },
+        ],
+        collapsedKeys: new Set(),
+        showAllKeys: new Set(),
+      },
+    });
+    expect(layout.workingCount).toBe(1);
+    expect(layout.workingShelfHeaderIndex).toBe(1);
+    expect(layout.activeCount).toBe(0);
+    expect(layout.activeShelfHeaderIndex).toBeNull();
+    expect(ids(layout)).toEqual(["pinned", "working", "active"]);
+    expect(layout.projectFolders).toHaveLength(1);
+    expect(layout.projectFolders?.[0]?.startIndex).toBe(2);
+    expect(layout.projectFolders?.[0]?.rowCount).toBe(1);
+
+    const listItems = buildThreadListV2ListItems({
+      items: layout.items,
+      pendingTasks: [],
+      workingCount: layout.workingCount,
+      workingShelfExpanded: true,
+      workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
+      activeCount: layout.activeCount,
+      activeShelfExpanded: true,
+      activeShelfHeaderIndex: layout.activeShelfHeaderIndex,
+      projectFolders: layout.projectFolders,
+      snoozedCount: 0,
+      snoozedShelfExpanded: false,
+      snoozedShelfHeaderIndex: null,
+      settledCount: 0,
+      settledShelfExpanded: true,
+      settledShelfHeaderIndex: null,
+      snoozeLabelNow: NOW,
+      snoozeEnvironmentIds: new Set(),
+    });
+    expect(
+      listItems.map((entry) =>
+        entry.type === "v2-thread" ? `thread:${entry.item.thread.id}` : entry.type,
+      ),
+    ).toEqual([
+      "thread:pinned",
+      "v2-working-shelf",
+      "thread:working",
+      "v2-project-folder",
+      "thread:active",
+    ]);
   });
 });
 

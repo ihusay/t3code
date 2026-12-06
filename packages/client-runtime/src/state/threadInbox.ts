@@ -36,6 +36,63 @@ export function isThreadWorking(thread: WorkingThreadInput): boolean {
   return !(thread.interactionMode === "plan" && thread.hasActionableProposedPlan && runSettled);
 }
 
+export function isThreadAwaitingUser(
+  thread: Pick<
+    EnvironmentThreadShell,
+    | "hasPendingApprovals"
+    | "hasPendingUserInput"
+    | "pendingSubagentRequest"
+    | "pendingGuestMessageCount"
+  >,
+): boolean {
+  return (
+    thread.hasPendingApprovals ||
+    thread.hasPendingUserInput ||
+    thread.pendingSubagentRequest != null ||
+    (thread.pendingGuestMessageCount ?? 0) > 0
+  );
+}
+
+type UnseenDoneThreadInput = Pick<
+  EnvironmentThreadShell,
+  | "hasPendingApprovals"
+  | "hasPendingUserInput"
+  | "pendingSubagentRequest"
+  | "pendingGuestMessageCount"
+  | "latestRun"
+  | "runtime"
+> & {
+  readonly lastVisitedAt?: string | null | undefined;
+};
+
+export function isThreadUnseenDone(
+  thread: UnseenDoneThreadInput,
+  resolvedLastVisitedAt?: string | null | undefined,
+): boolean {
+  if (
+    thread.hasPendingApprovals ||
+    thread.hasPendingUserInput ||
+    thread.pendingSubagentRequest != null ||
+    (thread.pendingGuestMessageCount ?? 0) > 0
+  ) {
+    return false;
+  }
+  const status = thread.latestRun?.status;
+  if (status !== "completed" && status !== "failed") return false;
+  // A runtime failure after a completed run has no date a visit could settle.
+  if (thread.runtime?.status === "failed" && status !== "failed") return false;
+  const completedAt = thread.latestRun?.completedAt;
+  if (!completedAt) return false;
+  const completedAtMs = Date.parse(completedAt);
+  if (Number.isNaN(completedAtMs)) return false;
+  const lastVisitedAt =
+    resolvedLastVisitedAt === undefined ? thread.lastVisitedAt : resolvedLastVisitedAt;
+  if (!lastVisitedAt) return false;
+  const lastVisitedAtMs = Date.parse(lastVisitedAt);
+  if (Number.isNaN(lastVisitedAtMs)) return true;
+  return completedAtMs > lastVisitedAtMs;
+}
+
 /**
  * A thread its own client is launching reads as preparing until its first run lands.
  * The server commits the thread before its run, so the list would otherwise place it twice.

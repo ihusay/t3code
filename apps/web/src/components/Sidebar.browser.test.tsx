@@ -888,8 +888,6 @@ describe("sidebar thread card layout", () => {
         </div>
       </SidebarProvider>,
     );
-    const working = screen.getByRole("button", { name: "Working 1" });
-    if (working.element().getAttribute("aria-expanded") !== "true") await userEvent.click(working);
     for (const state of states) {
       await expect.element(screen.getByText(thread(state).title).first()).toBeVisible();
     }
@@ -1074,5 +1072,189 @@ describe("sidebar thread card layout", () => {
     expect(badge).not.toBeNull();
     expect(badge?.textContent).toBe("4");
     expect(withoutBadgeRow.querySelector('[role="img"][aria-label*="subagent"]')).toBeNull();
+  });
+});
+
+describe("sidebar working shelf in boring sidebar", () => {
+  it("keeps working and unseen Done threads above project folders until visited", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: true,
+      sidebarWorkingShelfEnabled: true,
+    });
+
+    const alpha = project("alpha");
+    const beta = project("beta");
+    vi.mocked(useProjects).mockReturnValue([alpha, beta]);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: alpha.environmentId, projectId: alpha.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+
+    const pinned = makeThreadFixture({
+      environmentId: alpha.environmentId,
+      id: ThreadId.make("pinned-thread"),
+      projectId: alpha.id,
+      title: "Pinned task",
+      pinnedAt: "2026-06-01T00:00:00.000Z",
+    });
+    const working = makeThreadFixture({
+      environmentId: beta.environmentId,
+      id: ThreadId.make("working-thread"),
+      projectId: beta.id,
+      title: "Running task",
+      runtime: {
+        status: "running",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-06-01T02:00:00.000Z",
+      },
+    });
+    const unseenDone = makeThreadFixture({
+      environmentId: beta.environmentId,
+      id: ThreadId.make("done-thread"),
+      projectId: beta.id,
+      title: "Finished task",
+      runtime: null,
+      lastVisitedAt: "2026-06-01T01:00:00.000Z",
+      latestRun: {
+        runId: RunId.make("run:done"),
+        status: "completed",
+        requestedAt: "2026-06-01T01:00:00.000Z",
+        startedAt: "2026-06-01T01:00:00.000Z",
+        completedAt: "2026-06-01T02:00:00.000Z",
+        assistantMessageId: null,
+      },
+    });
+    const folderIdle = makeThreadFixture({
+      environmentId: alpha.environmentId,
+      id: ThreadId.make("idle-thread"),
+      projectId: alpha.id,
+      title: "Idle folder task",
+      runtime: null,
+    });
+
+    vi.mocked(useQuietThreadShells).mockReturnValue([pinned, working, unseenDone, folderIdle]);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    const workingHeader = screen.getByTestId("sidebar-working-shelf-header");
+    await expect.element(workingHeader).toBeVisible();
+    expect(workingHeader.element().tagName).not.toBe("BUTTON");
+    expect(workingHeader.element().getAttribute("aria-expanded")).toBeNull();
+    expect(workingHeader.element().textContent).toContain("2");
+    expect(
+      screen.container.querySelector('[data-testid="sidebar-working-shelf-toggle"]'),
+    ).toBeNull();
+    expect(
+      screen.container.querySelector('[data-testid="sidebar-active-shelf-toggle"]'),
+    ).toBeNull();
+
+    const rowOrder = () =>
+      Array.from(screen.container.querySelectorAll<HTMLElement>("[data-thread-item]")).map(
+        (node) => node.dataset.threadItem,
+      );
+    expect(rowOrder()).toEqual([
+      `${pinned.environmentId}:${pinned.id}`,
+      `${unseenDone.environmentId}:${unseenDone.id}`,
+      `${working.environmentId}:${working.id}`,
+      `${folderIdle.environmentId}:${folderIdle.id}`,
+    ]);
+    const doneRow = screen.container.querySelector<HTMLElement>(
+      `[data-thread-item="${unseenDone.environmentId}:${unseenDone.id}"]`,
+    )!;
+    expect(doneRow.textContent).toContain("Done");
+    expect(screen.getByText(unseenDone.title, { exact: true }).element().className).toContain(
+      "text-success-foreground",
+    );
+    expect(screen.getByText(working.title, { exact: true }).element().className).toContain(
+      "text-info-foreground",
+    );
+
+    // Once the user views the finished thread, Done clears and it returns to its project folder.
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      pinned,
+      working,
+      { ...unseenDone, lastVisitedAt: "2026-06-01T02:00:00.000Z" },
+      folderIdle,
+    ]);
+    await screen.rerender(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await expect.element(workingHeader).toBeVisible();
+    expect(workingHeader.element().textContent).toContain("1");
+    const returnedRow = screen.container.querySelector<HTMLElement>(
+      `[data-thread-item="${unseenDone.environmentId}:${unseenDone.id}"]`,
+    )!;
+    expect(returnedRow.textContent).not.toContain("Done");
+    expect(rowOrder().slice(0, 2)).toEqual([
+      `${pinned.environmentId}:${pinned.id}`,
+      `${working.environmentId}:${working.id}`,
+    ]);
+    expect(rowOrder().slice(2)).toContain(`${unseenDone.environmentId}:${unseenDone.id}`);
+  });
+
+  it("shows a collapsible Active section header in normal sidebar", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: false,
+      sidebarWorkingShelfEnabled: true,
+    });
+
+    const alpha = project("alpha");
+    vi.mocked(useProjects).mockReturnValue([alpha]);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: alpha.environmentId, projectId: alpha.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+
+    const idle = makeThreadFixture({
+      environmentId: alpha.environmentId,
+      id: ThreadId.make("active-idle"),
+      projectId: alpha.id,
+      title: "Normal active thread",
+      runtime: null,
+    });
+    vi.mocked(useQuietThreadShells).mockReturnValue([idle]);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    const activeHeader = screen.getByTestId("sidebar-active-shelf-toggle");
+    await expect.element(activeHeader).toBeVisible();
+    expect(activeHeader.element().getAttribute("aria-expanded")).toBe("true");
+    await expect.element(screen.getByText(idle.title, { exact: true })).toBeVisible();
+
+    await userEvent.click(activeHeader);
+    expect(activeHeader.element().getAttribute("aria-expanded")).toBe("false");
+    expect(
+      screen.container.querySelector(`[data-thread-item="${idle.environmentId}:${idle.id}"]`),
+    ).toBeNull();
   });
 });

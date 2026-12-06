@@ -434,6 +434,19 @@ const SHELF_COPY = {
     collapse: msg("Collapses the working threads."),
     expand: msg("Expands the working threads."),
   },
+  active: {
+    label: msg({ context: "thread list section" })`Active`,
+    count: ({ count }: { count: number }) =>
+      msg`${plural(
+        { count },
+        {
+          one: part`${{ count }} active thread`,
+          other: part`${{ count }} active threads`,
+        },
+      )}`,
+    collapse: msg("Collapses the active threads."),
+    expand: msg("Expands the active threads."),
+  },
   snoozed: {
     label: msg({ context: "thread list section" })`Snoozed`,
     count: ({ count }: { count: number }) =>
@@ -503,10 +516,22 @@ function ThreadListV2ShelfHeader(
   );
 }
 
-export const ThreadListV2WorkingShelfHeader = memo(function ThreadListV2WorkingShelfHeader(
+export const ThreadListV2WorkingShelfHeader = memo(function ThreadListV2WorkingShelfHeader(props: {
+  readonly count: number;
+  readonly pane?: "screen" | "sidebar";
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const label = m(SHELF_COPY.working.label);
+  return (
+    <ThreadListV2Section label={gt`${{ label }} (${{ count: props.count }})`} pane={props.pane} />
+  );
+});
+
+export const ThreadListV2ActiveShelfHeader = memo(function ThreadListV2ActiveShelfHeader(
   props: ThreadListV2ShelfHeaderProps,
 ) {
-  return <ThreadListV2ShelfHeader {...props} kind="working" />;
+  return <ThreadListV2ShelfHeader {...props} kind="active" />;
 });
 
 export const ThreadListV2SnoozedShelfHeader = memo(function ThreadListV2SnoozedShelfHeader(
@@ -1835,13 +1860,24 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       : primaryAction.swipeSnoozeHint;
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
+  const isDoneUnseen = isUnread && !showsWoke;
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
     title: thread.title,
     titleClassName: cn(
       "text-base",
       !recede && "font-t3-medium",
-      selected ? selectedThreadRowColors.foregroundClassName : rowAppearance.foregroundClassName,
+      selected
+        ? selectedThreadRowColors.foregroundClassName
+        : status === "working"
+          ? "text-adaptive-sky-600-400"
+          : isDoneUnseen
+            ? "text-adaptive-emerald-700-300"
+            : status === "failed" || status === "limited"
+              ? "text-adaptive-rose-600-400"
+              : status === "approval" || status === "input" || status === "request"
+                ? "text-adaptive-amber-700-300"
+                : rowAppearance.foregroundClassName,
       isRegeneratingTitle && "opacity-55",
     ),
     project: props.project,

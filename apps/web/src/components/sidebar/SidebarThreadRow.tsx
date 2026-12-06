@@ -1248,6 +1248,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     (["top", "middle", "bottom"] as const).some((line) =>
       props.layout[line].some((token) => token.id === "title" && token.form === "wrap"),
     );
+  const isWorkingTitle = status === "preparing" || status === "working";
+  const isDoneUnseenTitle = status === "ready" && isUnread && !isWoke;
+  const isFailedTitle = status === "failed" || status === "limited";
+  const isAwaitingUserTitle = status === "approval" || status === "input" || status === "request";
   const title = isRenaming ? (
     <ThreadRenameInput
       title={renamingTitle}
@@ -1269,11 +1273,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           : variant !== "slim"
             ? cn(
                 titleWraps ? "line-clamp-2 break-words whitespace-normal" : "truncate",
-                shouldRecede
-                  ? "text-foreground/75 group-hover/sidebar-row:text-foreground group-focus-visible/sidebar-row:text-foreground"
-                  : status === "failed" && !isUnread && !isWoke
-                    ? "text-foreground/95"
-                    : "text-foreground",
+                isWorkingTitle
+                  ? "text-info-foreground"
+                  : isDoneUnseenTitle
+                    ? "text-success-foreground"
+                    : isFailedTitle
+                      ? "text-error-foreground"
+                      : isAwaitingUserTitle
+                        ? "text-warning-foreground"
+                        : shouldRecede
+                          ? "text-foreground/75 group-hover/sidebar-row:text-foreground group-focus-visible/sidebar-row:text-foreground"
+                          : "text-foreground",
               )
             : cn(
                 "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",

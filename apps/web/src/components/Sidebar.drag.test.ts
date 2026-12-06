@@ -368,6 +368,28 @@ describe("sidebar drag projection", () => {
     },
   );
 
+  it("previews an Active drop below the Working shelf", () => {
+    const items = [
+      pinnedHeader,
+      thread("p", "pinned"),
+      marker("working-header"),
+      thread("w", "working"),
+      divider,
+      thread("a1", "active"),
+      thread("a2", "active"),
+      settledHeader,
+      marker("settled-placeholder"),
+    ];
+    const input = { items, settledOrder: [], settledExpanded: false };
+    expect(preview(input, "p", "a1").get("a2")?.y).toBe(0);
+    const dropAtBottom = preview(input, "p", "a2");
+    expect(dropAtBottom.get(sidebarMarkerId("working-header"))?.y).toBe(-83);
+    expect(dropAtBottom.get("w")?.y).toBe(-83);
+    expect(dropAtBottom.get("a1")?.y).toBe(-83);
+    expect(dropAtBottom.get("a2")?.y).toBe(-83);
+    expect(dropAtBottom.get(sidebarMarkerId("settled-header"))).toEqual(stationary);
+  });
+
   it("updates the projection when the target or measured geometry changes", () => {
     const strategy = createSidebarSortingStrategy({
       items: pinned,

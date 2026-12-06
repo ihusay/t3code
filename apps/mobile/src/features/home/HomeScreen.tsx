@@ -86,6 +86,7 @@ import {
   ThreadListV2SettledShelfHeader,
   ThreadListV2ShowMoreRow,
   ThreadListV2SnoozedShelfHeader,
+  ThreadListV2ActiveShelfHeader,
   ThreadListV2WorkingShelfHeader,
 } from "../threads/thread-list-v2-items";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
@@ -449,11 +450,12 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozedShelfExpanded,
     workingShelfEnabled,
     workingShelfExpanded,
+    activeShelfExpanded,
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
     toggleSettledShelf,
     toggleSnoozedShelf,
-    toggleWorkingShelf,
+    toggleActiveShelf,
     toggleProjectFolder,
   } = useThreadListV2ShelfPreferences();
   const {
@@ -516,6 +518,7 @@ export function HomeScreen(props: HomeScreenProps) {
     shelfPreferencesLoaded,
     workingShelfEnabled,
     workingShelfExpanded,
+    activeShelfExpanded,
     projectFolders,
     snoozedShelfExpanded,
     settledShelfExpanded,
@@ -676,9 +679,17 @@ export function HomeScreen(props: HomeScreenProps) {
       return (
         <ThreadListV2WorkingShelfHeader
           count={item.count}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+        />
+      );
+    }
+    if (item.type === "v2-active-shelf") {
+      return (
+        <ThreadListV2ActiveShelfHeader
+          count={item.count}
           disabled={item.disabled}
           expanded={item.expanded}
-          onToggle={toggleWorkingShelf}
+          onToggle={toggleActiveShelf}
           pane={sidebarSurface ? "sidebar" : "screen"}
         />
       );

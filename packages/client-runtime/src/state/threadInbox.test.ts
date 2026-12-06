@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import {
   createInboxReturnTracker,
+  isThreadAwaitingUser,
+  isThreadUnseenDone,
   isThreadWorking,
   sortInboxThreadsByReturn,
 } from "./threadInbox.ts";
@@ -220,5 +222,95 @@ describe("resolveThreadListStatus", () => {
         runtime: { ...runtime, status: "idle" as const, lastError: "persisted" },
       }),
     ).toBe("waiting");
+  });
+});
+
+describe("isThreadUnseenDone", () => {
+  const completed = {
+    ...thread("done", false),
+    lastVisitedAt: "2026-06-01T01:00:00.000Z",
+    latestRun: {
+      runId: RunId.make("run:done"),
+      status: "completed" as const,
+      requestedAt: "2026-06-01T01:00:00.000Z",
+      startedAt: "2026-06-01T01:00:00.000Z",
+      completedAt: "2026-06-01T02:00:00.000Z",
+      assistantMessageId: null,
+    },
+  };
+
+  it("matches completed runs that finished after the user last visited the thread", () => {
+    expect(isThreadUnseenDone(completed)).toBe(true);
+    expect(isThreadUnseenDone({ ...completed, lastVisitedAt: "2026-06-01T02:00:00.000Z" })).toBe(
+      false,
+    );
+    expect(isThreadUnseenDone({ ...completed, lastVisitedAt: null })).toBe(false);
+    expect(isThreadUnseenDone(completed, "2026-06-01T03:00:00.000Z")).toBe(false);
+    expect(
+      isThreadUnseenDone({ ...completed, lastVisitedAt: undefined }, "2026-06-01T01:30:00.000Z"),
+    ).toBe(true);
+  });
+
+  it("includes unseen failed runs, including usage-limit failures, until visited", () => {
+    const failedRun = { ...completed.latestRun, status: "failed" as const };
+    const failedRuntime = {
+      status: "failed" as const,
+      activeRunId: null,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: "Codex",
+      lastError: "Plan limit reached",
+      lastErrorClass: "usage_limit" as const,
+      updatedAt: "2026-06-01T02:00:00.000Z",
+    };
+    expect(isThreadUnseenDone({ ...completed, latestRun: failedRun })).toBe(true);
+    expect(isThreadUnseenDone({ ...completed, latestRun: failedRun, runtime: failedRuntime })).toBe(
+      true,
+    );
+    expect(
+      isThreadUnseenDone({
+        ...completed,
+        latestRun: failedRun,
+        lastVisitedAt: "2026-06-01T03:00:00.000Z",
+      }),
+    ).toBe(false);
+    // A runtime failure after a completed run cannot be dated, so a visit could not clear it.
+    expect(isThreadUnseenDone({ ...completed, runtime: failedRuntime })).toBe(false);
+  });
+
+  it("excludes interrupted, cancelled, rolled back, or attention-needing threads", () => {
+    expect(
+      isThreadUnseenDone({
+        ...completed,
+        latestRun: { ...completed.latestRun, status: "rolled_back" as const },
+      }),
+    ).toBe(false);
+    expect(
+      isThreadUnseenDone({
+        ...completed,
+        latestRun: { ...completed.latestRun, status: "interrupted" as const },
+      }),
+    ).toBe(false);
+    expect(
+      isThreadUnseenDone({
+        ...completed,
+        latestRun: { ...completed.latestRun, status: "cancelled" as const },
+      }),
+    ).toBe(false);
+    expect(isThreadUnseenDone({ ...completed, hasPendingApprovals: true })).toBe(false);
+    expect(isThreadUnseenDone({ ...completed, hasPendingUserInput: true })).toBe(false);
+    expect(isThreadUnseenDone({ ...completed, pendingSubagentRequest: "approval" })).toBe(false);
+    expect(isThreadUnseenDone({ ...completed, pendingGuestMessageCount: 1 })).toBe(false);
+  });
+});
+
+describe("isThreadAwaitingUser", () => {
+  const base = { ...thread("waiting-on-user", false) };
+
+  it("matches approvals, questions, sub-agent requests, and guest messages", () => {
+    expect(isThreadAwaitingUser(base)).toBe(false);
+    expect(isThreadAwaitingUser({ ...base, hasPendingApprovals: true })).toBe(true);
+    expect(isThreadAwaitingUser({ ...base, hasPendingUserInput: true })).toBe(true);
+    expect(isThreadAwaitingUser({ ...base, pendingSubagentRequest: "approval" })).toBe(true);
+    expect(isThreadAwaitingUser({ ...base, pendingGuestMessageCount: 1 })).toBe(true);
   });
 });
